@@ -264,39 +264,39 @@ exports.redis_subscribe_all_results = async function (next) {
 
   try {
     await this.pubsub.pSubscribe('result-*', (message, channel) => {
-    const match = /result-([A-F0-9\-.]+)$/.exec(channel) // uuid
-    if (!match) {
-      plugin.logerror('pattern: result-*')
-      return
-    }
+      const match = /result-([A-F0-9\-.]+)$/.exec(channel) // uuid
+      if (!match) {
+        plugin.logerror('pattern: result-*')
+        return
+      }
 
-    const m = JSON.parse(message)
+      const m = JSON.parse(message)
 
-    if (typeof m.result !== 'object') {
-      plugin.logerror(`garbage was published on ${channel}: ${m.result}`)
-      return
-    }
+      if (typeof m.result !== 'object') {
+        plugin.logerror(`garbage was published on ${channel}: ${m.result}`)
+        return
+      }
 
-    if (this.cfg.ignore[m.result.ip] !== undefined) return
+      if (this.cfg.ignore[m.result.ip] !== undefined) return
 
-    const uuid = match[1]
+      const uuid = match[1]
 
-    const phase = phase_handlers[m.plugin]
-    if (phase && phase.call(this, uuid, m.result)) return
+      const phase = phase_handlers[m.plugin]
+      if (phase && phase.call(this, uuid, m.result)) return
 
-    // cross-plugin cells (e.g. karma asn_score -> asn) light up even when the
-    // result is dropped for its own cell
-    const cells = display.extra_cells(m.plugin, m.result)
-    if (!display.should_drop(m.plugin, m.result)) {
-      cells[display.get_plugin_name(m.plugin)] = display.format_result(
-        m.plugin,
-        m.result,
-      )
-    }
-    stick_severity(this, uuid, cells)
+      // cross-plugin cells (e.g. karma asn_score -> asn) light up even when the
+      // result is dropped for its own cell
+      const cells = display.extra_cells(m.plugin, m.result)
+      if (!display.should_drop(m.plugin, m.result)) {
+        cells[display.get_plugin_name(m.plugin)] = display.format_result(
+          m.plugin,
+          m.result,
+        )
+      }
+      stick_severity(this, uuid, cells)
 
-    if (Object.keys(cells).length) wss.broadcast({ uuid, ...cells })
-  })
+      if (Object.keys(cells).length) wss.broadcast({ uuid, ...cells })
+    })
     this.logdebug(this, `pSubscribed to result-*`)
   } catch (err) {
     this.logerror(`pubsub pSubscribe failed: ${err.message}`)
