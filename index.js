@@ -1,10 +1,9 @@
-'use strict'
+import path from 'node:path'
 
-const path = require('node:path')
-const redis = require('redis')
-const WebSocket = require('ws')
+import redis from 'redis'
+import WebSocket from 'ws'
 
-const display = require('./plugins')
+import * as display from './plugins.js'
 
 let wss = { broadcast() {} }
 let watchers = 0
@@ -49,7 +48,7 @@ function stick_severity(plugin, uuid, cells) {
   }
 }
 
-exports.register = function () {
+export function register() {
   this.inherits('haraka-plugin-redis')
 
   this.load_watch_ini()
@@ -59,9 +58,10 @@ exports.register = function () {
 
   this.register_hook('deny', 'w_deny')
   this.register_hook('queue_ok', 'queue_ok')
+  this.register_hook('disconnect', 'clear_sticky')
 }
 
-exports.load_watch_ini = function () {
+export function load_watch_ini() {
   this.cfg = this.config.get(
     'watch.ini',
     {
@@ -85,9 +85,8 @@ exports.load_watch_ini = function () {
     : STICKY_CELLS
 }
 
-exports.hook_init_http = function (next, server) {
+export function hook_init_http(next, server) {
   server.http.app.use('/watch/wss_conf', (req, res) => {
-    // pass config information to the WS client
     const client = { sampling: this.cfg.main.sampling }
     if (this.cfg.wss && this.cfg.wss.url) {
       client.wss_url = this.cfg.wss.url
@@ -95,7 +94,7 @@ exports.hook_init_http = function (next, server) {
     res.end(JSON.stringify(client))
   })
 
-  let htdocs = path.join(__dirname, 'html')
+  let htdocs = path.join(import.meta.dirname, 'html')
   if (this.cfg.wss && this.cfg.wss.htdocs) {
     htdocs = this.cfg.wss.htdocs
   }
@@ -105,7 +104,7 @@ exports.hook_init_http = function (next, server) {
   next()
 }
 
-exports.hook_init_wss = function (next, server) {
+export function hook_init_wss(next, server) {
   const plugin = this
   plugin.loginfo('watch init_wss')
 
@@ -129,6 +128,7 @@ exports.hook_init_wss = function (next, server) {
     ws.on('close', (code, message) => {
       plugin.loginfo(`client closed: ${message.toString()} (${code})`)
       watchers--
+      wss.broadcast({ watchers })
     })
   })
 
@@ -145,7 +145,7 @@ exports.hook_init_wss = function (next, server) {
   next()
 }
 
-exports.w_deny = function (next, connection, params) {
+export function w_deny(next, connection, params) {
   const pi_code = params[0]
   const pi_name = params[2]
   const pi_hook = params[5]
@@ -161,7 +161,9 @@ exports.w_deny = function (next, connection, params) {
     remote_host: display.get_remote_host(connection),
   }
 
-  const bg_class = pi_code === DENYSOFT ? 'bg_dyellow' : 'bg_dred'
+  const bg_class = [DENYSOFT, DENYSOFTDISCONNECT].includes(pi_code)
+    ? 'bg_dyellow'
+    : 'bg_dred'
   const report_as = display.get_plugin_name(pi_name)
   if (req[report_as]) req[report_as].classy = bg_class
   if (!req[report_as]) req[report_as] = { classy: bg_class }
@@ -171,7 +173,8 @@ exports.w_deny = function (next, connection, params) {
   next()
 }
 
-exports.queue_ok = function (next, connection, msg) {
+export function queue_ok(next, connection, msg) {
+  if (!connection.transaction) return next()
   // required b/c outbound doesn't emit results - 2017-03
   wss.broadcast({
     uuid: connection.transaction.uuid,
@@ -231,15 +234,23 @@ const phase_handlers = {
   },
 }
 
-exports.shutdown = function () {
+// the disconnect result from pubsub also clears it, but can be lost
+export function clear_sticky(next, connection) {
+  this.sticky_severity?.delete(connection.uuid)
+  next()
+}
+
+export function shutdown() {
   if (this.pubsub?.isOpen) {
     this.pubsub.quit().catch((err) => this.logerror(err.message))
   }
 }
 
-exports.redis_subscribe_all_results = async function (next) {
-  const plugin = this
+// node-redis retries a failed connect forever, so startup waits this long for
+// the subscription, then lets it finish in the background
+const PUBSUB_STARTUP_WAIT_MS = 5000
 
+export async function redis_subscribe_all_results(next) {
   if (this.pubsub?.isOpen) return next()
 
   this.pubsub = redis.createClient({
@@ -254,69 +265,95 @@ exports.redis_subscribe_all_results = async function (next) {
     this.logerror(err.message)
   })
 
-  try {
-    await this.pubsub.connect()
-  } catch (err) {
-    this.logerror(`pubsub connect failed: ${err.message}`)
-    this.pubsub = null
-    return next()
-  }
-
-  try {
-    await this.pubsub.pSubscribe('result-*', (message, channel) => {
-      const match = /result-([A-F0-9\-.]+)$/.exec(channel) // uuid
-      if (!match) {
-        plugin.logerror('pattern: result-*')
-        return
-      }
-
-      const m = JSON.parse(message)
-
-      if (typeof m.result !== 'object') {
-        plugin.logerror(`garbage was published on ${channel}: ${m.result}`)
-        return
-      }
-
-      if (this.cfg.ignore[m.result.ip] !== undefined) return
-
-      const uuid = match[1]
-
-      const phase = phase_handlers[m.plugin]
-      if (phase && phase.call(this, uuid, m.result)) return
-
-      // cross-plugin cells (e.g. karma asn_score -> asn) light up even when the
-      // result is dropped for its own cell
-      const cells = display.extra_cells(m.plugin, m.result)
-      if (!display.should_drop(m.plugin, m.result)) {
-        cells[display.get_plugin_name(m.plugin)] = display.format_result(
-          m.plugin,
-          m.result,
-        )
-      }
-      stick_severity(this, uuid, cells)
-
-      if (Object.keys(cells).length) wss.broadcast({ uuid, ...cells })
-    })
-    this.logdebug(this, `pSubscribed to result-*`)
-  } catch (err) {
-    this.logerror(`pubsub pSubscribe failed: ${err.message}`)
-  }
-
+  let timer
+  const waited = new Promise((resolve) => {
+    timer = setTimeout(resolve, PUBSUB_STARTUP_WAIT_MS)
+  })
+  await Promise.race([this.subscribe_results(), waited])
+  clearTimeout(timer)
   next()
 }
 
+export async function subscribe_results() {
+  const { pubsub } = this
+  try {
+    await pubsub.connect()
+  } catch (err) {
+    this.logerror(`pubsub connect failed: ${err.message}`)
+    if (this.pubsub === pubsub) this.pubsub = null
+    return
+  }
+
+  try {
+    await pubsub.pSubscribe('result-*', (message, channel) =>
+      this.on_result(message, channel),
+    )
+    this.logdebug('pSubscribed to result-*')
+  } catch (err) {
+    this.logerror(`pubsub pSubscribe failed: ${err.message}`)
+  }
+}
+
+/**
+ * Broadcasts a result published on a result-* channel to the watchers.
+ * @param {string} message
+ * @param {string} channel
+ */
+export function on_result(message, channel) {
+  const match = /result-([A-F0-9\-.]+)$/.exec(channel) // uuid
+  if (!match) {
+    this.logerror('pattern: result-*')
+    return
+  }
+
+  let m
+  try {
+    m = JSON.parse(message)
+  } catch {
+    this.logerror(`garbage was published on ${channel}`)
+    return
+  }
+
+  if (typeof m?.result !== 'object' || m.result === null) {
+    this.logerror(`garbage was published on ${channel}: ${m?.result}`)
+    return
+  }
+
+  if (this.cfg.ignore[m.result.ip] !== undefined) return
+
+  const uuid = match[1]
+
+  const phase = phase_handlers[m.plugin]
+  if (phase && phase.call(this, uuid, m.result)) return
+
+  // cross-plugin cells (e.g. karma asn_score -> asn) light up even when the
+  // result is dropped for its own cell
+  const cells = display.extra_cells(m.plugin, m.result)
+  if (!display.should_drop(m.plugin, m.result)) {
+    cells[display.get_plugin_name(m.plugin)] = display.format_result(
+      m.plugin,
+      m.result,
+    )
+  }
+  stick_severity(this, uuid, cells)
+
+  if (Object.keys(cells).length) wss.broadcast({ uuid, ...cells })
+}
+
 // re-exported from the display registry for tests and backward compatibility
-exports.get_plugin_name = display.get_plugin_name
-exports.format_any = display.format_result
-exports.format_result = display.format_result
-exports.format_recipient = display.format_recipient
-exports.format_default = display.format_default
-exports.format_fcrdns = display.format_fcrdns
-exports.format_asn = display.format_asn
-exports.format_p0f = display.format_p0f
-exports.format_bounce = display.format_bounce
-exports.format_helo = display.format_helo
-exports.format_remote_host = display.format_remote_host
-exports.format_results = display.format_results
-exports.get_class = display.get_class
-exports.get_title = display.get_title
+export {
+  get_plugin_name,
+  format_result as format_any,
+  format_result,
+  format_recipient,
+  format_default,
+  format_fcrdns,
+  format_asn,
+  format_p0f,
+  format_bounce,
+  format_helo,
+  format_remote_host,
+  format_results,
+  get_class,
+  get_title,
+} from './plugins.js'

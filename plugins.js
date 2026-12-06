@@ -1,5 +1,3 @@
-'use strict'
-
 // Per-plugin display registry. Each entry describes how a published result is
 // rendered as a dashboard cell:
 //   drop   - result keys whose presence means "noise, don't redraw"
@@ -43,8 +41,11 @@ function shorten(value) {
   return `..${value.slice(-22)}`
 }
 
-exports.get_plugin_name = function (pi_name) {
-  // coalesce auth/* and queue/* plugins to 'auth' and 'queue'
+/**
+ * @param {string} pi_name a plugin name, as it publishes results
+ * @returns {string} the dashboard cell that shows its results
+ */
+export function get_plugin_name(pi_name) {
   if (/^(queue|auth)\//.test(pi_name)) return pi_name.split('/').shift()
 
   switch (pi_name) {
@@ -73,7 +74,7 @@ exports.get_plugin_name = function (pi_name) {
   return pi_name
 }
 
-exports.format_recipient = function (r = {}) {
+export function format_recipient(r = {}) {
   const address = typeof r.address === 'string' ? r.address : ''
   const action = typeof r.action === 'string' ? r.action.toLowerCase() : ''
   const action_class = {
@@ -88,13 +89,13 @@ exports.format_recipient = function (r = {}) {
   }
 }
 
-exports.format_default = function (r) {
+export function format_default(r) {
   if (r.pass) return { classy: 'bg_green', title: r.pass }
   if (r.fail) return { classy: 'bg_red', title: r.fail }
   if (r.err) return { classy: 'bg_yellow', title: r.err }
 }
 
-exports.format_fcrdns = function (r) {
+export function format_fcrdns(r) {
   if (r.pass) return { classy: 'bg_green' }
   if (r.fail) return { title: r.fail, classy: 'bg_lred' }
   if (r.fcrdns) {
@@ -106,14 +107,14 @@ exports.format_fcrdns = function (r) {
   return {}
 }
 
-exports.format_asn = function (r) {
+export function format_asn(r) {
   if (r.pass) return { classy: 'bg_green' }
   if (r.fail) return { title: r.fail, classy: 'bg_lred' }
   if (r.asn) return { newval: r.asn, title: r.net }
   return {}
 }
 
-exports.format_p0f = function (r) {
+export function format_p0f(r) {
   if (!r || !r.os_name) return {}
   const f = {
     title: `${r.os_name} ${r.os_flavor}, ${r.distance} hops`,
@@ -124,14 +125,14 @@ exports.format_p0f = function (r) {
   return f
 }
 
-exports.format_bounce = function (r) {
+export function format_bounce(r) {
   if (!r) return {}
   if (r.isa === 'no') return { classy: 'bg_lgreen', title: 'not a bounce' }
   if (r.fail && r.fail.length) return { classy: 'bg_red', title: r.human }
   return { classy: 'bg_green' }
 }
 
-exports.format_helo = function (uuid, r) {
+export function format_helo(uuid, r) {
   const host = r.host || ''
   return {
     uuid,
@@ -188,7 +189,7 @@ function spf_class(r) {
   return ''
 }
 
-exports.get_class = function (pi_name, r) {
+export function get_class(pi_name, r) {
   if (!r.pass) r.pass = []
   if (!r.fail) r.fail = []
   if (!r.err) r.err = []
@@ -211,8 +212,7 @@ exports.get_class = function (pi_name, r) {
   }
 }
 
-exports.get_title = function (pi_name, r) {
-  // title: the value shown in the HTML tooltip
+export function get_title(pi_name, r) {
   switch (pi_name) {
     case 'dmarc':
     case 'dmarc-perl':
@@ -229,10 +229,10 @@ exports.get_title = function (pi_name, r) {
   }
 }
 
-exports.format_results = function (pi_name, r) {
+export function format_results(pi_name, r) {
   const s = {
-    title: exports.get_title(pi_name, r),
-    classy: exports.get_class(pi_name, r),
+    title: get_title(pi_name, r),
+    classy: get_class(pi_name, r),
   }
 
   if (pi_name === 'spf') {
@@ -241,7 +241,7 @@ exports.format_results = function (pi_name, r) {
   return s
 }
 
-exports.format_remote_host = function (uuid, r) {
+export function format_remote_host(uuid, r) {
   const host = r.host || ''
   const ip = r.ip || ''
   const hostShort = normalize_host(host)
@@ -261,7 +261,7 @@ function normalize_host(host) {
   return host
 }
 
-exports.get_remote_host = function (connection) {
+export function get_remote_host(connection) {
   let host = ''
   let ip = ''
   if (connection.remote) {
@@ -278,7 +278,7 @@ exports.get_remote_host = function (connection) {
 }
 
 function pass_fail(r) {
-  if (r.pass || r.fail) return exports.format_default(r)
+  if (r.pass || r.fail) return format_default(r)
   if (r.skip) return {}
 }
 
@@ -367,7 +367,7 @@ function format_spf(r) {
 }
 
 function format_recipient_result(r) {
-  if (r.recipient) return exports.format_recipient(r.recipient)
+  if (r.recipient) return format_recipient(r.recipient)
 }
 
 function format_headers(r) {
@@ -378,7 +378,7 @@ function format_headers(r) {
 }
 
 function format_dkim(r) {
-  if (r.pass || r.fail) return exports.format_default(r)
+  if (r.pass || r.fail) return format_default(r)
   if (r.err) return { classy: 'bg_yellow', title: r.err }
 }
 
@@ -466,11 +466,11 @@ const registry = {
   auth: { format: pass_fail },
   avg: { format: pass_fail },
   clamd: { format: pass_fail },
-  bounce: { format: exports.format_bounce },
-  fcrdns: { format: exports.format_fcrdns },
-  asn: { format: exports.format_asn },
+  bounce: { format: format_bounce },
+  fcrdns: { format: format_fcrdns },
+  asn: { format: format_asn },
   geoip: { format: format_geoip },
-  p0f: { format: exports.format_p0f },
+  p0f: { format: format_p0f },
   mail_from: { format: format_mail_from },
   spf: { format: format_spf },
   recipient: { format: format_recipient_result },
@@ -482,10 +482,10 @@ const registry = {
   queue: { format: format_queue },
 }
 
-exports.registry = registry
+export { registry }
 
-exports.should_drop = function (pi_name, r) {
-  const entry = registry[exports.get_plugin_name(pi_name)]
+export function should_drop(pi_name, r) {
+  const entry = registry[get_plugin_name(pi_name)]
   if (!entry) return false
   if (entry.quiet && entry.quiet(r)) return true
   if (entry.drop) {
@@ -496,21 +496,21 @@ exports.should_drop = function (pi_name, r) {
   return false
 }
 
-exports.format_result = function (pi_name, r) {
-  const name = exports.get_plugin_name(pi_name)
+export function format_result(pi_name, r) {
+  const name = get_plugin_name(pi_name)
   const entry = registry[name]
   const cell = entry?.format ? entry.format(r) : undefined
   return (
     cell ?? {
-      title: exports.get_title(name, r),
-      classy: exports.get_class(name, r),
+      title: get_title(name, r),
+      classy: get_class(name, r),
     }
   )
 }
 
 // cross-plugin cells a result drives in addition to its own (e.g. karma's
 // asn_score lighting the asn cell). Computed independently of should_drop.
-exports.extra_cells = function (pi_name, r) {
-  const entry = registry[exports.get_plugin_name(pi_name)]
+export function extra_cells(pi_name, r) {
+  const entry = registry[get_plugin_name(pi_name)]
   return entry?.extra ? entry.extra(r) || {} : {}
 }
