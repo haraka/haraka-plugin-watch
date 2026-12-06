@@ -4,6 +4,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [3.0.0] - 2026-12-06
+
+- change: convert to ESM, require Node 24+
+- change: exports map; no deep imports
+- feat: .d.ts generated from JSDoc
+- dep: haraka-plugin-redis 3
+- fix: startup continues while redis is down
+- fix: ignore malformed pubsub messages
+- fix: clear sticky severity on disconnect
+- fix: DENYSOFTDISCONNECT shows as soft
+- fix: broadcast the watcher count on close
+- fix: skip queue_ok when the txn is gone
+
 ### [2.2.4] - 2026-06-28
 
 - fix: prevent Redis pubsub connection drop from crashing Haraka
@@ -220,3 +233,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [2.2.1]: https://github.com/haraka/haraka-plugin-watch/releases/tag/v2.2.1
 [2.2.2]: https://github.com/haraka/haraka-plugin-watch/releases/tag/v2.2.2
 [2.2.3]: https://github.com/haraka/haraka-plugin-watch/releases/tag/v2.2.3
+[2.2.4]: https://github.com/haraka/haraka-plugin-watch/releases/tag/v2.2.4
+[3.0.0]: https://github.com/haraka/haraka-plugin-watch/releases/tag/v3.0.0

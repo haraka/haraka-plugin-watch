@@ -1,9 +1,7 @@
-'use strict'
-
-const assert = require('node:assert/strict')
-const { describe, it } = require('node:test')
-const redis = require('redis')
-const { makePlugin } = require('haraka-test-fixtures')
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import redis from 'redis'
+import { makePlugin } from '@haraka/test-fixtures'
 
 function waitFor(condition, timeoutMs = 2000, intervalMs = 20) {
   const started = Date.now()

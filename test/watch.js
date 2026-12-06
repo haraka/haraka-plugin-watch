@@ -1,15 +1,18 @@
-'use strict'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { describe, it, mock } from 'node:test'
 
-const assert = require('node:assert/strict')
-const { EventEmitter } = require('node:events')
-const { describe, it } = require('node:test')
-const { makePlugin } = require('haraka-test-fixtures')
-const redis = require('redis')
-const { OPEN } = require('ws')
-const watch = require('..')
+import { makePlugin } from '@haraka/test-fixtures'
+import redis from 'redis'
+import WebSocket from 'ws'
+
+import * as watch from '../index.js'
+
+const { OPEN } = WebSocket
 
 globalThis.DENY ??= 902
-globalThis.DENYSOFT ??= 901
+globalThis.DENYSOFT ??= 903
+globalThis.DENYSOFTDISCONNECT ??= 909
 
 // Install a websocket server whose broadcasts are captured into `sent`. The
 // plugin's hooks broadcast through the module-scoped wss, so this also routes
@@ -656,6 +659,18 @@ describe('watch', function () {
       ws.emit('close', 1000, Buffer.from('bye'))
       wss.emit('error', new Error('server boom'))
     })
+
+    it('broadcasts the watcher count when a client leaves', async function () {
+      const sent = []
+      const plugin = makePlugin('watch', { register: false })
+      const wss = await initWss(plugin, sent)
+
+      const ws = new EventEmitter()
+      wss.emit('connection', ws)
+      const joined = sent.at(-1).watchers
+      ws.emit('close', 1000, Buffer.from('bye'))
+      assert.equal(sent.at(-1).watchers, joined - 1)
+    })
   })
 
   describe('deny and queue hooks', function () {
@@ -702,6 +717,24 @@ describe('watch', function () {
       assert.equal(sent.at(-1).access.classy, 'bg_dyellow')
     })
 
+    it('w_deny colors DENYSOFTDISCONNECT as soft', async function () {
+      const sent = []
+      const plugin = makePlugin('watch', { register: false })
+      await initWss(plugin, sent)
+
+      await new Promise((resolve) =>
+        plugin.w_deny(resolve, { ...connection, uuid: 'C-2' }, [
+          DENYSOFTDISCONNECT,
+          null,
+          'access',
+          null,
+          null,
+          'rcpt',
+        ]),
+      )
+      assert.equal(sent.at(-1).access.classy, 'bg_dyellow')
+    })
+
     it('w_deny ignores outbound deny (no connection.uuid)', async function () {
       const sent = []
       const plugin = makePlugin('watch', { register: false })
@@ -738,6 +771,63 @@ describe('watch', function () {
     })
   })
 
+  describe('pubsub startup', function () {
+    it('continues startup while redis is down', async function () {
+      const plugin = makePlugin('watch', { register: false })
+      plugin.redisCfg = { pubsub: {} }
+      const orig = redis.createClient
+      let connecting = false
+      redis.createClient = () => ({
+        on() {},
+        connect: () => {
+          connecting = true
+          return new Promise(() => {})
+        },
+      })
+      mock.timers.enable({ apis: ['setTimeout'] })
+      try {
+        const done = new Promise((resolve) =>
+          plugin.redis_subscribe_all_results(resolve),
+        )
+        await Promise.resolve()
+        assert.ok(connecting)
+        mock.timers.tick(5000)
+        await done
+      } finally {
+        mock.timers.reset()
+        redis.createClient = orig
+      }
+    })
+  })
+
+  describe('clear_sticky', function () {
+    it("drops a connection's sticky severity on disconnect", async function () {
+      const plugin = makePlugin('watch', { register: false })
+      plugin.sticky_severity = new Map([
+        ['C-1', new Map([['uribl', 'bg_red']])],
+      ])
+
+      await new Promise((resolve) =>
+        plugin.clear_sticky(resolve, { uuid: 'C-1' }),
+      )
+      assert.equal(plugin.sticky_severity.has('C-1'), false)
+    })
+  })
+
+  describe('queue_ok without a transaction', function () {
+    it('skips the broadcast', async function () {
+      const sent = []
+      const plugin = makePlugin('watch', { register: false })
+      await initWss(plugin, sent)
+
+      const args = await new Promise((resolve) =>
+        plugin.queue_ok((...a) => resolve(a), { uuid: 'C-1' }, 'ok'),
+      )
+      assert.deepEqual(args, [])
+      assert.equal(sent.length, 0)
+    })
+  })
+
   describe('result subscription handler', function () {
     async function setup() {
       const sent = []
@@ -749,6 +839,26 @@ describe('watch', function () {
         handler(JSON.stringify(payload), channel)
       return { sent, plugin, fire }
     }
+
+    it('ignores a message that is not JSON', async function () {
+      const { sent, plugin } = await setup()
+      const handler = await captureResultHandler(plugin)
+      assert.doesNotThrow(() => handler('{not json', 'result-ABC'))
+      assert.equal(sent.length, 0)
+    })
+
+    it('ignores a null message', async function () {
+      const { sent, plugin } = await setup()
+      const handler = await captureResultHandler(plugin)
+      assert.doesNotThrow(() => handler('null', 'result-ABC'))
+      assert.equal(sent.length, 0)
+    })
+
+    it('ignores a null result', async function () {
+      const { sent, fire } = await setup()
+      assert.doesNotThrow(() => fire({ plugin: 'karma', result: null }))
+      assert.equal(sent.length, 0)
+    })
 
     it('broadcasts connection-phase results', async function () {
       const { sent, fire } = await setup()
